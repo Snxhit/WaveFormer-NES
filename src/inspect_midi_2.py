@@ -37,7 +37,7 @@ for path in tqdm(train_files, desc="Scanning train MIDIs"):
         for msg in track:
             if msg.type == "note_on" and msg.velocity > 0:
                 pitch_stats[ch]["min"] = min(pitch_stats[ch]["min"], msg.note)
-                pitch_stats[ch]["max"] = min(pitch_stats[ch]["max"], msg.note)
+                pitch_stats[ch]["max"] = max(pitch_stats[ch]["max"], msg.note)
                 pitch_stats[ch]["velc"].add(msg.velocity)
 
 print("\n=== INSPECTION RESULTS ====")
