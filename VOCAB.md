@@ -1,7 +1,7 @@
 ## Rudimentary Token Vocab Dictionary
 
 **Time Resolution**: `10ms` per step
-**Total Tokens**: `384` tokens
+**Total Tokens**: `385` tokens
 
 ---
 
@@ -9,7 +9,7 @@
 
 COUNT ======= FORMAT =========================== DESC =============================================<br>
 3        `<PAD>`, `<BOS>`, `<EOS>`           Padding, Beginning of Szong, End of Song<br>
-6        `<PRESET_GEN>`, `<PRESET_BOSS>`...      Conditioning token w presets to steer direction<br>
+7        `<PRESET_GEN>`, `<PRESET_BOSS>`...      Conditioning token w presets to steer direction<br>
 15        `<VEL_1>`...`<VEC_15>`            Velocity/Volume control token, emitted before ON<br>
                               No `<VEC_0>` cuz that would represent OFF.<br>
 1         `<P1_OFF>`                 Stops active note on Pulse 1.<br>

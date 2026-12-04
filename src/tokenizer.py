@@ -1,5 +1,10 @@
 import json
+import mido
 from pathlib import Path
+
+CHANNEL_LIST = ["P1", "P2", "TR", "NO"]
+CHANNEL_ORDER = {"P1": 0, "P2": 1, "TR": 2, "NO": 3}
+TICKS_PER_10MS = 441.0
 
 class NESTokenizer:
     def __init__(self):
@@ -16,7 +21,7 @@ class NESTokenizer:
         for tok in ["<PAD>", "<BOS>", "<EOS>"]:
             self._add_token(tok)
 
-        self.presets = ["<PRESET_BOSS>", "<PRESET_JINGLE>", "<PRESET_ENDING>", "<PRESET_TITLE>", "<PRESET_DUNGEON>", "<PRESET_STAGE>"]
+        self.presets = ["<PRESET_GEN>", "<PRESET_BOSS>", "<PRESET_JINGLE>", "<PRESET_ENDING>", "<PRESET_TITLE>", "<PRESET_DUNGEON>", "<PRESET_STAGE>"]
         for tok in self.presets:
             self._add_token(tok)
 
@@ -38,7 +43,7 @@ class NESTokenizer:
         for step in range(1, 101):
             self._add_token(f"<TIME_{step}>")
 
-        assert len(self.token_to_id) == 384, f"Expected 384 tokens, got {len(self.token_to_id)}"
+        assert len(self.token_to_id) == 385, f"Expected 385 tokens, got {len(self.token_to_id)}"
 
     def encoded_time_ms(self, dt_ms: float) -> list[int]:
         steps = int(round(dt_ms / 10.0))
@@ -84,8 +89,59 @@ class NESTokenizer:
             "id_to_token": {str(k): v for k, v in self.id_to_token.items()},
         }
         Path(path).write_text(json.dumps(blk, indent=2))
-        
 
+    def midi_to_tokens(self, midi_path: str | Path, preset: str | None = None) -> list[int]:
+        mid = mido.MidiFile(str(midi_path))
+
+        if preset is None:
+            stem_upper = Path(midi_path).stem.upper()
+            matched = next((p for p in self.presets if p.strip("<>").replace("PRESET_", "") in stem_upper), None)
+            preset = matched or "<PRESET_GEN>"
+
+        raw_events = []
+        for track in mid.tracks:
+            ch_name = track.name.strip().upper()
+            if ch_name not in CHANNEL_ORDER:
+                continue
+
+            abs_ticks = 0
+            for msg in track:
+                abs_ticks += msg.time
+                step = int(round(abs_ticks / TICKS_PER_10MS))
+
+                if msg.type == "note_off" or (msg.type == "note_on" and msg.velocity == 0):
+                    raw_events.append((step, 0, CHANNEL_ORDER[ch_name], ch_name, "off", msg.note, 0))
+                elif msg.type == "note_on" and msg.velocity > 0:
+                    raw_events.append((step, 1, CHANNEL_ORDER[ch_name], ch_name, "on", msg.note, msg.velocity))
+
+        raw_events.sort(key=lambda x: (x[0], x[1], x[2]))
+
+        events = []
+        active_notes = {"P1": False, "P2": False, "TR": False, "NO": False}
+        current_step = 0
+
+        for step, _, _, ch, kind, pitch, vel in raw_events:
+            dt_steps = step - current_step
+            if dt_steps > 0:
+                events.append({"type": "time", "ms": dt_steps * 10})
+                current_step = step
+
+            if kind == "off":
+                if active_notes[ch]:
+                    events.append({"type": "note_off", "ch": ch})
+                    active_notes[ch] = False
+            elif kind == "on":
+                if active_notes[ch]:
+                    events.append({"type": "note_off", "ch": ch})
+                events.append({"type": "note_on", "ch": ch, "pitch": pitch, "vel": vel})
+                active_notes[ch] = True
+
+        for ch in CHANNEL_LIST:
+            if active_notes[ch]:
+                events.append({"type": "note_off", "ch": ch})
+
+        return self.encode_events(events, preset=preset)
+        
 if __name__ == "__main__":
     tknzr = NESTokenizer()
     tknzr.save_vocab("vocab.json")
@@ -102,7 +158,11 @@ if __name__ == "__main__":
         {"type": "note_off", "ch": "NO"},
     ]
 
-    encoded = tknzr.encode_events(sample_events, preset="<PRESET_BOSS>")
-    decoded = tknzr.decode_ids(encoded)
-    print("\nEncoded IDs: ", encoded)
-    print("\nDecoded IDs: ", decoded)
+    sample_midi = Path("data/midi/train/000_10_YardFight_01_02GameOver.mid")
+    if sample_midi.exists():
+        token_ids = tknzr.midi_to_tokens(sample_midi)
+        print(tknzr.decode_ids(token_ids))
+    #encoded = tknzr.encode_events(sample_events, preset="<PRESET_BOSS>")
+    #decoded = tknzr.decode_ids(encoded)
+    #print("\nEncoded IDs: ", encoded)
+    #print("\nDecoded IDs: ", decoded)
