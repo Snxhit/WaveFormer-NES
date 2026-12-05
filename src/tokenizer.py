@@ -141,6 +141,58 @@ class NESTokenizer:
                 events.append({"type": "note_off", "ch": ch})
 
         return self.encode_events(events, preset=preset)
+
+    def tokens_to_midi(self, ids: list[int], out_path: str | Path):
+        mid = mido.MidiFile(ticks_per_beat=22050)
+        tracks = {}
+        last_tick = {}
+
+        for idx, ch in enumerate(["P1", "P2", "TR", "NO"]):
+            tr = mido.MidiTrack()
+            tr.name = ch.lower()
+            mid.tracks.append(tr)
+            tracks[ch] = tr
+            last_tick[ch] = 0
+
+        current_tick = 0
+        pending_vel = 15
+        active_pitch = {"P1": None, "P2": None, "TR": None, "NO": None}
+
+        for tid in ids:
+            tok = self.id_to_token.get(tid, "<PAD>")
+            if tok in ("<PAD>", "<BOS>") or tok.startswith("<PRESET_"):
+                continue
+            if tok == "<EOS>":
+                break
+
+            if tok.startswith("<TIME_"):
+                steps = int(tok[6:-1])
+                current_tick += int(steps * TICKS_PER_10MS)
+            elif tok.startswith("<VEL_"):
+                pending_vel = int(tok[5:-1])
+            elif tok.endswith("_OFF>"):
+                ch = tok[1:3]
+                if active_pitch[ch] is not None:
+                    dt = current_tick - last_tick[ch]
+                    tracks[ch].append(mido.Message("note_off", note=active_pitch[ch], velocity=0, time=dt))
+                    last_tick[ch] = current_tick
+                    active_pitch[ch] = None
+            elif "_ON_" in tok:
+                ch = tok[1:3]
+                pitch = int(tok[7:-1])
+                if active_pitch[ch] is not None:
+                    dt = current_tick - last_tick[ch]
+                    tracks[ch].append(mido.Message("note_off", note=active_pitch[ch], velocity=0, time=dt))
+                    last_tick[ch] = current_tick
+
+                dt = current_tick - last_tick[ch]
+                vel = 1 if ch == "TR" else pending_vel
+                tracks[ch].append(mido.Message("note_on", note=pitch, velocity=vel, time=dt))
+                last_tick[ch] = current_tick
+                active_pitch[ch] = pitch
+                pending_vel = 15
+
+        mid.save(str(out_path))
         
 if __name__ == "__main__":
     tknzr = NESTokenizer()
@@ -158,10 +210,12 @@ if __name__ == "__main__":
         {"type": "note_off", "ch": "NO"},
     ]
 
-    sample_midi = Path("data/midi/train/000_10_YardFight_01_02GameOver.mid")
+    file_name = "405_ZombieNation_17_18EibaFinalBoss"
+    sample_midi = Path(f"data/midi/train/{file_name}.mid")
     if sample_midi.exists():
         token_ids = tknzr.midi_to_tokens(sample_midi)
         print(tknzr.decode_ids(token_ids))
+        tknzr.tokens_to_midi(token_ids, f"data/reconstructed/{file_name}_recon.mid")
     #encoded = tknzr.encode_events(sample_events, preset="<PRESET_BOSS>")
     #decoded = tknzr.decode_ids(encoded)
     #print("\nEncoded IDs: ", encoded)
