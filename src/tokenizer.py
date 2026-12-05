@@ -144,12 +144,26 @@ class NESTokenizer:
 
     def tokens_to_midi(self, ids: list[int], out_path: str | Path):
         mid = mido.MidiFile(ticks_per_beat=22050)
+
+        meta = mido.MidiTrack()
+        meta.append(mido.MetaMessage("set_tempo", tempo=500000, time=0))
+        meta.append(mido.MetaMessage("time_signature", numerator=4, denominator=4, clocks_per_click=24, notated_32nd_notes_per_beat=8, time=0))
+        meta.append(mido.MetaMessage("end_of_track", time=0))
+        mid.tracks.append(meta)
+
+        channel_cfg = {
+            "P1": {"channel": 0, "program": 80},
+            "P2": {"channel": 1, "program": 81},
+            "TR": {"channel": 2, "program": 38},
+            "NO": {"channel": 9, "program": 121},
+        }
         tracks = {}
         last_tick = {}
 
-        for idx, ch in enumerate(["P1", "P2", "TR", "NO"]):
+        for ch in CHANNEL_LIST:
             tr = mido.MidiTrack()
             tr.name = ch.lower()
+            tr.append(mido.Message("program_change", program=channel_cfg[ch]["program"], channel=channel_cfg[ch]["channel"], time=0))
             mid.tracks.append(tr)
             tracks[ch] = tr
             last_tick[ch] = 0
@@ -174,7 +188,7 @@ class NESTokenizer:
                 ch = tok[1:3]
                 if active_pitch[ch] is not None:
                     dt = current_tick - last_tick[ch]
-                    tracks[ch].append(mido.Message("note_off", note=active_pitch[ch], velocity=0, time=dt))
+                    tracks[ch].append(mido.Message("note_off", note=active_pitch[ch], velocity=0, time=dt, channel=channel_cfg[ch]["channel"]))
                     last_tick[ch] = current_tick
                     active_pitch[ch] = None
             elif "_ON_" in tok:
@@ -182,15 +196,18 @@ class NESTokenizer:
                 pitch = int(tok[7:-1])
                 if active_pitch[ch] is not None:
                     dt = current_tick - last_tick[ch]
-                    tracks[ch].append(mido.Message("note_off", note=active_pitch[ch], velocity=0, time=dt))
+                    tracks[ch].append(mido.Message("note_off", note=active_pitch[ch], velocity=0, time=dt, channel=channel_cfg[ch]["channel"]))
                     last_tick[ch] = current_tick
 
                 dt = current_tick - last_tick[ch]
                 vel = 1 if ch == "TR" else pending_vel
-                tracks[ch].append(mido.Message("note_on", note=pitch, velocity=vel, time=dt))
+                tracks[ch].append(mido.Message("note_on", note=pitch, velocity=vel, time=dt, channel=channel_cfg[ch]["channel"]))
                 last_tick[ch] = current_tick
                 active_pitch[ch] = pitch
                 pending_vel = 15
+
+        for ch in CHANNEL_LIST:
+            tracks[ch].append(mido.MetaMessage("end_of_track", time=0))
 
         mid.save(str(out_path))
         
