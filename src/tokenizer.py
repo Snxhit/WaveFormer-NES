@@ -215,25 +215,3 @@ if __name__ == "__main__":
     tknzr = NESTokenizer()
     tknzr.save_vocab("vocab.json")
     print(f"Vocab built successfully, tokens saved to vocab.json")
-
-    sample_events = [
-        {"type": "note_on", "ch": "P1", "pitch": 64, "vel": 13},
-        {"type": "note_on", "ch": "TR", "pitch": 40, "vel": 8},
-        {"type": "time", "ms": 1500},
-        {"type": "note_off", "ch": "P1"},
-        {"type": "note_on", "ch": "NO", "pitch": 4, "vel": 10},
-        {"type": "time", "ms": 120},
-        {"type": "note_off", "ch": "TR"},
-        {"type": "note_off", "ch": "NO"},
-    ]
-
-    file_name = "405_ZombieNation_17_18EibaFinalBoss"
-    sample_midi = Path(f"data/midi/train/{file_name}.mid")
-    if sample_midi.exists():
-        token_ids = tknzr.midi_to_tokens(sample_midi)
-        print(tknzr.decode_ids(token_ids))
-        tknzr.tokens_to_midi(token_ids, f"data/reconstructed/{file_name}_recon.mid")
-    #encoded = tknzr.encode_events(sample_events, preset="<PRESET_BOSS>")
-    #decoded = tknzr.decode_ids(encoded)
-    #print("\nEncoded IDs: ", encoded)
-    #print("\nDecoded IDs: ", decoded)
