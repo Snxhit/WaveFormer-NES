@@ -1,10 +1,21 @@
 import json
 import mido
 from pathlib import Path
+from concurrent.futures import ProcessPoolExecutor
+import random
 
 CHANNEL_LIST = ["P1", "P2", "TR", "NO"]
 CHANNEL_ORDER = {"P1": 0, "P2": 1, "TR": 2, "NO": 3}
 TICKS_PER_10MS = 441.0
+
+def _tokenize_worker(args: tuple[Path, str | None]) -> list[int] | None:
+    midi_path, preset = args
+    tkznr = NESTokenizer()
+    try:
+        ids = tkznr.midi_to_tokens(midi_path=midi_path, preset=preset)
+        return ids if len(ids) >= 12 else None
+    except Exception:
+        return None
 
 class NESTokenizer:
     def __init__(self):
@@ -210,8 +221,33 @@ class NESTokenizer:
             tracks[ch].append(mido.MetaMessage("end_of_track", time=0))
 
         mid.save(str(out_path))
+
+    def build_dataset(self, train_dir: str | Path, val_dir: str | Path | None = None, out_path: str | Path = "data/processed/dataset.json", val_split: float = 0.1):
+        train_files = sorted(Path(train_dir).rglob("*.mid"))
+        if val_dir and Path(val_dir).exists():
+            val_files = sorted(Path(val_dir).rglob("*.mid"))
+        else:
+            random.Random(42).shuffle(train_files)
+            cut = int(len(train_files) * (1.0 - val_split))
+            val_files = train_files[cut:]
+            train_files = train_files[:cut]
+
+        print(f"Tokenizing {len(train_files)} train and {len(val_files)} val MIDI files...")
+
+        with ProcessPoolExecutor() as pool:
+            # hehe
+            train_seqs = [s for s in pool.map(_tokenize_worker, [(p, None) for p in train_files]) if s]
+            val_seqs = [s for s in pool.map(_tokenize_worker, [(p, None) for p in val_files]) if s]
+
+        segment = {"vocab_size": len(self.token_to_id), "train_count": len(train_seqs), "val_count": len(val_seqs), "train": train_seqs, "val": val_seqs}
+        Path(out_path).write_text(json.dumps(segment))
+        total_toks = sum(len(s) for s in train_seqs) + sum(len(s) for s in val_seqs)
+        print(f"Saved {out_path} ({len(train_seqs)} train , {len(val_seqs)} val | {total_toks:,} total tokens)")
+
         
 if __name__ == "__main__":
     tknzr = NESTokenizer()
     tknzr.save_vocab("vocab.json")
     print(f"Vocab built successfully, tokens saved to vocab.json")
+
+    tknzr.build_dataset(train_dir="data/midi/train", val_dir="data/midi/valid", out_path="data/processed/dataset.json")
