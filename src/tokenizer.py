@@ -279,7 +279,7 @@ class NESTokenizer:
 
             if tkn.startswith("<TIME_"):
                 steps = max(1, min(100, int(round(int(tkn[6:-1]) * tempo_scale))))
-                out.append(self.token_to_id[f"<TIME_{steps}"])
+                out.append(self.token_to_id[f"<TIME_{steps}>"])
                 continue
 
             if tkn.endswith("_OFF>"):
@@ -304,7 +304,7 @@ class NESTokenizer:
                 if pending_vel is not None:
                     out.append(pending_vel)
                     pending_vel = None
-                out.append(self.token_to_id[f"{ch}_ON_{pitch}>"])
+                out.append(self.token_to_id[f"<{ch}_ON_{pitch}>"])
                 continue
 
             out.append(tid)
