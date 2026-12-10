@@ -244,6 +244,73 @@ class NESTokenizer:
         total_toks = sum(len(s) for s in train_seqs) + sum(len(s) for s in val_seqs)
         print(f"Saved {out_path} ({len(train_seqs)} train , {len(val_seqs)} val | {total_toks:,} total tokens)")
 
+    def augment_tokens(self, ids: list[int]) -> list[int]:
+        shift = random.randint(-6, 5)
+        tempo_scale = random.uniform(0.95, 1.05)
+        swap_p1_p2 = random.random() < 0.5
+        drop_channels = set()
+        if random.random() < 0.5:
+            candidates = ["P1", "P2", "TR", "NO"]
+            drop_channels = set(random.sample(candidates, k=random.randint(1, 2)))
+
+        if shift != 0:
+            for tid in ids:
+                tkn = self.id_to_token[tid]
+                if tkn.startswith(("<P1_ON_", "<P2_ON_")):
+                    p = int(tkn[7:-1]) + shift
+                    if not (33 <= p <= 108):
+                        shift = 0
+                        break
+                elif tkn.startswith("<TR_ON_"):
+                    p = int(tkn[7:-1]) + shift
+                    if not (21 <= p <= 108):
+                        shift = 0
+                        break
+
+        out = []
+        pending_vel = None
+
+        for tid in ids:
+            tkn = self.id_to_token[tid]
+
+            if tkn.startswith("<VEL_"):
+                pending_vel = tid
+                continue
+
+            if tkn.startswith("<TIME_"):
+                steps = max(1, min(100, int(round(int(tkn[6:-1]) * tempo_scale))))
+                out.append(self.token_to_id[f"<TIME_{steps}"])
+                continue
+
+            if tkn.endswith("_OFF>"):
+                ch = tkn[1:3]
+                if ch in drop_channels:
+                    continue
+                if swap_p1_p2 and ch in ("P1", "P2"):
+                    ch = "P2" if ch == "P1" else "P1"
+                out.append(self.token_to_id[f"<{ch}_OFF>"])
+                continue
+
+            if "_ON_" in tkn:
+                ch = tkn[1:3]
+                pitch = int(tkn[7:-1])
+                if ch in drop_channels:
+                    pending_vel = None
+                    continue
+                if swap_p1_p2 and ch in ("P1", "P2"):
+                    ch = "P2" if ch == "P1" else "P1"
+                if ch in ("P1", "P2", "TR"):
+                    pitch += shift
+                if pending_vel is not None:
+                    out.append(pending_vel)
+                    pending_vel = None
+                out.append(self.token_to_id[f"{ch}_ON_{pitch}>"])
+                continue
+
+            out.append(tid)
+
+        return out
+
         
 if __name__ == "__main__":
     tknzr = NESTokenizer()
@@ -251,3 +318,7 @@ if __name__ == "__main__":
     print(f"Vocab built successfully, tokens saved to vocab.json")
 
     tknzr.build_dataset(train_dir="data/midi/train", val_dir="data/midi/valid", out_path="data/processed/dataset.json")
+    data = json.loads(Path("data/processed/dataset.json").read_text())
+    sample = data["train"][0][:40]
+    aug = tknzr.augment_tokens(sample)
+    print("Augmented: ", tknzr.decode_ids(aug[:15]))
