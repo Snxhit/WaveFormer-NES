@@ -1,4 +1,6 @@
 .DS_Store
+.vscode
+src/__pycache__/
 
 # datasets go in data/, hence everything except README is ignored.
 data/
