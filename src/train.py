@@ -85,13 +85,15 @@ def train(dataset_path: str):
         "dim_feedforward": 1024,
         "max_seq_len": 512,
     }
-    batch_size = 8
-    accum_steps = 4
-    epochs = 25
-    lr = 3e-4
 
     device = get_device()
     print(f"Training on device: {device}")
+
+    batch_size = 32 if device.type == "cuda" else 8
+    accum_steps = 1 if device.type == "cuda" else 4
+    epochs = 25
+    lr = 3e-4
+
 
     raw = json.loads(Path(dataset_path).read_text())
     config["vocab_size"] = raw["vocab_size"]
@@ -118,7 +120,7 @@ def train(dataset_path: str):
         for step, (x, y) in enumerate(train_loader, start=1):
             x, y = x.to(device), y.to(device)
 
-            with torch.amp.autocast(device_type=device.type, dtype=torch.float16, enabled=device.type == "mps"):
+            with torch.amp.autocast(device_type=device.type, dtype=torch.float16, enabled=device.type in ("mps", "cuda")):
                 logits = model(x)
                 loss = F.cross_entropy(logits.view(-1, config["vocab_size"]), y.view(-1), ignore_index=0)
 
