@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 import random
 
 import torch
@@ -54,6 +55,31 @@ def get_device() -> torch.device:
 def smoke_test():
     device = get_device()
     print(f"Running phase 1 smoke test on device: {device}")
+
+    raw = json.loads(Path("data/processed/dataset.json").read_text())
+    vocab_size = raw["vocab_size"]
+    tok = NESTokenizer()
+
+    train_ds = MusicDataset(raw["train"], tok, seq_len=512, augment=True, samples_per_epoch=64)
+    loader = DataLoader(train_ds, batch_size=16, shuffle=True)
+
+    x, y = next(iter(loader))
+    x, y = x.to(device), y.to(device)
+    print(f"batch shapes: x - {tuple(x.shape)}, y - {tuple(y.shape)}")
+
+    model = WaveFormerNES(vocab_size=vocab_size, max_seq_len=512).to(device)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-13)
+
+    model.train()
+    for st in range(1, 151):
+        optimizer.zero_grad()
+        logits = model(x)
+        loss = F.cross_entropy(logits.view(-1, vocab_size), y.view(-1), ignore_index=0)
+        loss.backward()
+        optimizer.step()
+
+        if st % 30 == 0 or st == 1:
+            print(f"Step {st:03d}/150 | Overfit Loss: {loss.item():.4f}")
 
 if __name__ == "__main__":
     smoke_test()
