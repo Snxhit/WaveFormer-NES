@@ -1,6 +1,7 @@
 import json
 import math
 import time
+import argparse
 from pathlib import Path
 import random
 
@@ -72,7 +73,7 @@ def evaluate(model: WaveFormerNES, loader: DataLoader, device: torch.device) -> 
     model.train()
     return avg_loss, ppl
 
-def train():
+def train(dataset_path: str):
     ckpt_dir = Path("build/checkpoints")
     ckpt_dir.mkdir(parents=True, exist_ok=True)
 
@@ -92,7 +93,7 @@ def train():
     device = get_device()
     print(f"Training on device: {device}")
 
-    raw = json.loads(Path("data/processed/dataset.json").read_text())
+    raw = json.loads(Path(dataset_path).read_text())
     config["vocab_size"] = raw["vocab_size"]
     tok = NESTokenizer()
 
@@ -146,4 +147,12 @@ def train():
             print(f"    Saved best_model ckpt | Val PPL: {val_ppl:.2f}")
 
 if __name__ == "__main__":
-    train()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--env", choices=["local", "kaggle"], default="local")
+    args = parser.parse_args()
+
+    paths = {
+        "local": "data/processed/dataset.json",
+        "kaggle": "/kaggle/input/NESMDB-JSON/dataset.json",
+    }
+    train(paths[args.env])
