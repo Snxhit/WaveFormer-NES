@@ -1,4 +1,6 @@
 import json
+import math
+import time
 from pathlib import Path
 import random
 
@@ -52,34 +54,89 @@ def get_device() -> torch.device:
         return torch.device("cuda")
     return torch.device("cpu")
 
-def smoke_test():
+@torch.no_grad()
+def evaluate(model: WaveFormerNES, loader: DataLoader, device: torch.device) -> tuple[float, float]:
+    model.eval()
+    total_loss = 0.0
+    batches = 0
+
+    for x, y in loader:
+        x, y = x.to(device), y.to(device)
+        logits = model(x)
+        loss = F.cross_entropy(logits.view(-1, logits.size(-1)), y.view(-1), ignore_index=0)
+        total_loss += loss.item()
+        batches += 1
+
+    avg_loss = total_loss / max(1, batches)
+    ppl = math.exp(min(avg_loss, 20.0))
+    model.train()
+    return avg_loss, ppl
+
+def train():
+    ckpt_dir = Path("build/checkpoints")
+    ckpt_dir.mkdir(exist_ok=True)
+
+    config = {
+        "vocab_size": 385,
+        "d_model": 256,
+        "nhead": 8,
+        "num_layers": 6,
+        "dim_feedforward": 1024,
+        "max_seq_len": 512,
+    }
+    batch_size = 32
+    epochs = 25
+    lr = 3e-4
+
     device = get_device()
-    print(f"Running phase 1 smoke test on device: {device}")
+    print(f"Training on device: {device}")
 
     raw = json.loads(Path("data/processed/dataset.json").read_text())
-    vocab_size = raw["vocab_size"]
+    config["vocab_size"] = raw["vocab_size"]
     tok = NESTokenizer()
 
-    train_ds = MusicDataset(raw["train"], tok, seq_len=512, augment=True, samples_per_epoch=64)
-    loader = DataLoader(train_ds, batch_size=16, shuffle=True)
+    train_ds = MusicDataset(raw["train"], tok, seq_len=config["max_seq_len"], augment=True, samples_per_epoch=8192)
+    val_ds = MusicDataset(raw["val"], tok, seq_len=config["max_seq_len"], augment=False, samples_per_epoch=1024)
 
-    x, y = next(iter(loader))
-    x, y = x.to(device), y.to(device)
-    print(f"batch shapes: x - {tuple(x.shape)}, y - {tuple(y.shape)}")
+    train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, drop_last=True)
+    val_loader = DataLoader(val_ds, batch_size=batch_size, shuffle=False)
 
-    model = WaveFormerNES(vocab_size=vocab_size, max_seq_len=512).to(device)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+    model = WaveFormerNES(**config).to(device)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.01)
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs * len(train_loader))
 
-    model.train()
-    for st in range(1, 151):
-        optimizer.zero_grad()
-        logits = model(x)
-        loss = F.cross_entropy(logits.view(-1, vocab_size), y.view(-1), ignore_index=0)
-        loss.backward()
-        optimizer.step()
+    best_val_loss = float("inf")
 
-        if st % 30 == 0 or st == 1:
-            print(f"Step {st:03d}/150 | Overfit Loss: {loss.item():.4f}")
+    for epoch in range(1, epochs + 1):
+        t0 = time.time()
+        model.train()
+        running_loss = 0.0
+
+        for step, (x, y) in enumerate(train_loader, start=1):
+            x, y = x.to(device), y.to(device)
+            optimizer.zero_grad()
+
+            logits = model(x)
+            loss = F.cross_entropy(logits.view(-1, config["vocab_size"]), y.view(-1), ignore_index=0)
+            loss.backward()
+
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            optimizer.step()
+            scheduler.step()
+
+            running_loss += loss.item()
+            if step % 64 == 0:
+                print(f"Epoch {epoch:02d} | Step {step:03d}/{len(train_loader)} | Train loss: {running_loss / 64:.4f}")
+                running_loss = 0.0
+
+        val_loss, val_ppl = evaluate(model, val_loader, device)
+        elapsed = time.time() - t0
+        print(f"--> Epoch {epoch:02d} {elapsed:.1f}s | Val Loss: {val_loss:.4f} | Val PPL: {val_ppl:.2f}")
+
+        if val_loss < best_val_loss:
+            best_val_loss = val_loss
+            torch.save({"model_state": model.state_dict(), "config": config}, ckpt_dir / "best_model.pt")
+            print(f"    Saved best_model ckpt | Val PPL: {val_ppl:.2f}")
 
 if __name__ == "__main__":
-    smoke_test()
+    train()

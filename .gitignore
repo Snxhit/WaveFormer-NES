@@ -2,4 +2,5 @@
 
 # datasets go in data/, hence everything except README is ignored.
 data/
+build/
 !data/README.md
