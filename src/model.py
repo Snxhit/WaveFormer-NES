@@ -30,8 +30,8 @@ class WaveFormerNES(nn.Module):
             nn.init.normal_(module.weight, mean=0.0, std=0.02)
 
     def forward(self, input_ids: torch.Tensor) -> torch.Tensor:
-        # input_ids: (batch_size, seqllen) int tensor
-        # returns: logits (batch_size, seq_len, cvocab_Size) float32 tensor
+        # input_ids: (batch_size, seqlen) int tensor
+        # returns: logits (batch_size, seq_len, vocab_size) float32 tensor
 
         bsz, seq_len = input_ids.shape
         if seq_len > self.max_seq_len:
@@ -52,4 +52,4 @@ if __name__ == "__main__":
     params = sum(p.numel() for p in model.parameters())
     dummy = torch.randint(0, 385, (2, 128), dtype=torch.long)
     out = model(dummy)
-    print(f"Model initialised | Params: {params:,} | Out shaep: {tuple(out.shape)}")
+    print(f"Model initialised | Params: {params:,} | Out shape: {tuple(out.shape)}")
