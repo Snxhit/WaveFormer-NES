@@ -74,7 +74,7 @@ def evaluate(model: WaveFormerNES, loader: DataLoader, device: torch.device) -> 
 
 def train():
     ckpt_dir = Path("build/checkpoints")
-    ckpt_dir.mkdir(exist_ok=True)
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
 
     config = {
         "vocab_size": 385,
@@ -84,7 +84,8 @@ def train():
         "dim_feedforward": 1024,
         "max_seq_len": 512,
     }
-    batch_size = 32
+    batch_size = 8
+    accum_steps = 4
     epochs = 25
     lr = 3e-4
 
@@ -103,7 +104,7 @@ def train():
 
     model = WaveFormerNES(**config).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.01)
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs * len(train_loader))
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs * (len(train_loader) // accum_steps))
 
     best_val_loss = float("inf")
 
@@ -111,25 +112,31 @@ def train():
         t0 = time.time()
         model.train()
         running_loss = 0.0
+        optimizer.zero_grad(set_to_none=True)
 
         for step, (x, y) in enumerate(train_loader, start=1):
             x, y = x.to(device), y.to(device)
-            optimizer.zero_grad()
 
-            logits = model(x)
-            loss = F.cross_entropy(logits.view(-1, config["vocab_size"]), y.view(-1), ignore_index=0)
-            loss.backward()
+            with torch.amp.autocast(device_type=device.type, dtype=torch.float16, enabled=device.type == "mps"):
+                logits = model(x)
+                loss = F.cross_entropy(logits.view(-1, config["vocab_size"]), y.view(-1), ignore_index=0)
 
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-            optimizer.step()
-            scheduler.step()
-
+            (loss / accum_steps).backward()
             running_loss += loss.item()
-            if step % 64 == 0:
-                print(f"Epoch {epoch:02d} | Step {step:03d}/{len(train_loader)} | Train loss: {running_loss / 64:.4f}")
+
+            if step % accum_steps == 0:
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                optimizer.step()
+                scheduler.step()
+                optimizer.zero_grad(set_to_none=True)
+
+            if step % 256 == 0:
+                print(f"Epoch {epoch:02d} | Step {step:03d}/{len(train_loader)} | Train Loss: {running_loss / 256:.4f}")
                 running_loss = 0.0
 
         val_loss, val_ppl = evaluate(model, val_loader, device)
+        if device.type == "mps":
+            torch.mps.empty_cache()
         elapsed = time.time() - t0
         print(f"--> Epoch {epoch:02d} {elapsed:.1f}s | Val Loss: {val_loss:.4f} | Val PPL: {val_ppl:.2f}")
 
