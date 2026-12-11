@@ -153,6 +153,6 @@ if __name__ == "__main__":
 
     paths = {
         "local": "data/processed/dataset.json",
-        "kaggle": "/kaggle/input/NESMDB-JSON/dataset.json",
+        "kaggle": "/kaggle/input/datasets/snxhitd/nesmdb-json/dataset.json",
     }
     train(paths[args.env])
