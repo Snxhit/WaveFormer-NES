@@ -44,12 +44,16 @@ class MusicDataset(Dataset):
         y = torch.tensor(chunk[1:], dtype=torch.long)
         return x, y
 
-    def get_device() -> torch.device:
-        if torch.backends.mps.is_available():
-            return torch.device("mps")
-        if torch.cuda.is_available():
-            return torch.device("cuda")
-        return torch.device("cpu")
+def get_device() -> torch.device:
+    if torch.backends.mps.is_available():
+        return torch.device("mps")
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    return torch.device("cpu")
 
-    def smoke_test():
-        device = get_device()
+def smoke_test():
+    device = get_device()
+    print(f"Running phase 1 smoke test on device: {device}")
+
+if __name__ == "__main__":
+    smoke_test()
