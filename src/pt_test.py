@@ -40,7 +40,7 @@ def main():
             for _ in range(512):
                 logits = model(ids[:, -512:])[:, -1, :] / 0.9
                 v, _ = torch.topk(logits, 40)
-                logits[logits < v[:, [-1]]] = float("-int")
+                logits[logits < v[:, [-1]]] = float("-inf")
                 next_id = torch.multinomial(F.softmax(logits, dim=-1), num_samples=1)
                 ids = torch.cat([ids, next_id], dim=1)
                 if next_id.item() == eos_id:
