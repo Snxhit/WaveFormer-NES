@@ -68,7 +68,7 @@ def smoke_test():
     print(f"batch shapes: x - {tuple(x.shape)}, y - {tuple(y.shape)}")
 
     model = WaveFormerNES(vocab_size=vocab_size, max_seq_len=512).to(device)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-13)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
 
     model.train()
     for st in range(1, 151):
