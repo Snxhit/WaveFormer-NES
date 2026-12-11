@@ -50,3 +50,6 @@ class MusicDataset(Dataset):
         if torch.cuda.is_available():
             return torch.device("cuda")
         return torch.device("cpu")
+
+    def smoke_test():
+        device = get_device()
