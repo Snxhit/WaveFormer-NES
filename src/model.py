@@ -13,7 +13,7 @@ class WaveFormerNES(nn.Module):
         self.drop = nn.Dropout(dropout)
 
         encoding_layer = nn.TransformerEncoderLayer(d_model=d_model, nhead=nhead, dim_feedforward=dim_feedforward, dropout=dropout, activation="gelu", batch_first=True, norm_first=True)
-        self.blocks = nn.TransformerEncoder(encoder_layer=encoding_layer, num_layers=num_layers)
+        self.blocks = nn.TransformerEncoder(encoder_layer=encoding_layer, num_layers=num_layers, enable_nested_tensor=False)
         self.ln_f = nn.LayerNorm(d_model)
         self.head = nn.Linear(d_model, vocab_size, bias=False)
 

@@ -16,10 +16,10 @@ def export_to_onnx(ckpt_path: Path, onnx_path: Path, int8_path: Path):
     model.load_state_dict(ckpt["model_state"])
     model.eval()
 
-    dummy_input = torch.tensor([[1, 7]], dtype=torch.long)
+    dummy_input = torch.zeros((1, 64), dtype=torch.long)
 
     print(f"Export {ckpt_path} to {onnx_path}...")
-    torch.onnx.export(model, (dummy_input,), str(onnx_path), input_names=["input_ids"], output_names=["logits"], dynamic_axes={"input_ids": {0: "batch_size", 1: "seq_len"}, "logits": {0: "batch_size", 1: "seq_len"}}, opset_version=17, dynamo=False)
+    torch.onnx.export(model, (dummy_input,), str(onnx_path), input_names=["input_ids"], output_names=["logits"], dynamic_axes={"input_ids": {0: "batch_size", 1: "seq_len"}, "logits": {0: "batch_size", 1: "seq_len"}}, opset_version=17, dynamo=True)
 
     fp32_mb = onnx_path.stat()
 

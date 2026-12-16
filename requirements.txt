@@ -4,3 +4,4 @@ numpy
 tqdm
 onnxruntime
 onnx
+onnxscript
