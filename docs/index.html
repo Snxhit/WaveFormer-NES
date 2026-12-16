@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width", initial-scale="1.0" />
+        <title>WaveFormer-NES</title>
+        <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.wasm.min.js"></script>
+    </head>
+    <body>
+        <h1>WaveFormer-NES Engine</h1>
+        <p id="status">Loading vocab & model...</p>
+
+        <label>Preset:
+            <select id="preset">
+                <option value="<PRESET_STAGE>">STAGE</option>
+                <option value="<PRESET_BOSS>">BOSS</option>
+                <option value="<PRESET_OVERWORLD>">OVERWORLD</option>
+                <option value="<PRESET_DUNGEON>">DUNGEON</option>
+                <option value="<PRESET_TITLE>">TITLE</option>
+                <option value="<PRESET_JINGLE>">JINGLE</option>
+                <option value="<PRESET_ENDING>">ENDING</option>
+                <option value="<PRESET_GENERAL>">GENERAL</option>
+            </select>
+        </label>
+
+        <label>Temp: <input id="temp" type="number" value="0.95" step="0.05" min="0.1" max="2.0" /></label>
+        <label>Tokens: <input id="steps" type="number" value="512" step="64" min="64" max="2048" /></label>
+
+        <button id="btn-gen">Generate & Play</button>
+        <button id="btn-stop" disabled>Stop</button>
+
+        <pre id="log"></pre>
+        <script src=./app.js></script>
+    </body>
+</html>
