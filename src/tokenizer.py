@@ -1,4 +1,7 @@
+from __future__ import annotations
+
 import json
+import re
 import mido
 from pathlib import Path
 from concurrent.futures import ProcessPoolExecutor
@@ -7,6 +10,62 @@ import random
 CHANNEL_LIST = ["P1", "P2", "TR", "NO"]
 CHANNEL_ORDER = {"P1": 0, "P2": 1, "TR": 2, "NO": 3}
 TICKS_PER_10MS = 441.0
+
+TRACK_RE = re.compile(r"^(\d+)_(.+)_(\d{2})_(\d{2})(.+)\.mid$")
+FALLBACK_RE = re.compile(r"_\d{2}_?([A-Za-z][A-Za-z0-9]*)\.mid$")
+CAMEL_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z]|\d|$)|[A-Z]?[a-z]+|\d+")
+PRESET_PRIORITY = ["BOSS", "JINGLE", "ENDING", "TITLE", "DUNGEON", "STAGE"]
+LOOSE_TOKENS = {
+    "title", "opening", "intro", "introduction", "menu", "screen", "credit",
+    "credits", "stage", "bgm", "theme", "level", "dungeon", "castle", "cave",
+    "cavern", "underground", "fortress", "labyrinth", "maze", "mine", "tomb",
+    "crypt", "sewer", "pyramid", "sanctuary", "field", "town", "course",
+    "planet", "road", "forest", "mountain", "desert", "snow", "jungle",
+    "ship", "shipyard", "train", "factory", "overground", "password",
+    "nameentry", "shop", "prologue", "options", "treasure", "powerup",
+    "extend", "boss", "battle", "fight", "fighting", "encounter", "combat",
+    "duel", "dragon", "demon", "monster", "evil", "bowser", "bowsers",
+    "dracula", "ganon", "willy", "clear", "victory", "fanfare", "death",
+    "died", "defeated", "complete", "completed", "finish", "rescued", "jingle",
+}
+PRESET_KEYWORDS = {
+    "BOSS": [("boss",), ("battle",), ("fight",), ("fighting",), ("war",), ("wars",), ("warlock",), ("encounter",), ("combat",), ("duel",), ("dragon",), ("demon",), ("monster",), ("evil",), ("bowser",), ("bowsers",), ("dracula",), ("ganon",), ("willy",), ("final", "boss"), ("final", "battle")],
+    "JINGLE": [("clear",), ("jingle",), ("game", "over"), ("time", "over"), ("round", "over"), ("victory",), ("fanfare",), ("death",), ("died",), ("miss",), ("bonus",), ("item",), ("treasure",), ("powerup",), ("extend",), ("rescue",), ("rescued",), ("complete",), ("completed",), ("defeated",), ("finish",), ("level", "up"), ("all", "clear"), ("stage", "clear"), ("boss", "clear"), ("battle", "clear"), ("level", "clear"), ("area", "clear"), ("game", "start"), ("fight", "start"), ("period", "start"), ("round", "start"), ("stage", "start")],
+    "ENDING": [("ending",), ("credit",), ("credits",), ("epilogue",), ("staff", "roll"), ("end", "theme")],
+    "TITLE": [("title",), ("opening",), ("intro",), ("introduction",), ("menu",), ("select",), ("selection",), ("selected",), ("screen",), ("credit",), ("credits",), ("ending",), ("prologue",), ("password",), ("nameentry",), ("shop",), ("story",), ("demo",), ("scene",), ("options",), ("result",), ("continue",), ("stage", "select"), ("area", "select"), ("level", "select"), ("course", "select"), ("game", "select"), ("mode", "select"), ("player", "select"), ("character", "select"), ("team", "select"), ("round", "select"), ("final", "selection")],
+    "DUNGEON": [("dungeon",), ("castle",), ("cave",), ("cavern",), ("dark",), ("underground",), ("underworld",), ("fortress",), ("tower",), ("temple",), ("ruin",), ("ruins",), ("labyrinth",), ("maze",), ("mine",), ("tomb",), ("crypt",), ("sewer",), ("pyramid",), ("sanctuary",)],
+    "STAGE": [("stage",), ("bgm",), ("theme",), ("world",), ("overworld",), ("level",), ("area",), ("field",), ("town",), ("map",), ("course",), ("planet",), ("road",), ("sky",), ("sea",), ("forest",), ("mountain",), ("desert",), ("snow",), ("ice",), ("fire",), ("water",), ("jungle",), ("ship",), ("shipyard",), ("train",), ("base",), ("factory",), ("tower",), ("temple",), ("overground",), ("bonus", "stage"), ("dark", "man", "stage")],
+}
+
+def _track_text(basename: str) -> str:
+    m = TRACK_RE.match(basename)
+    if m:
+        return m.group(5)
+    m = FALLBACK_RE.search(basename)
+    return m.group(1) if m else basename[:-4]
+
+def _track_tokens(text: str) -> tuple[str, ...]:
+    return tuple(word.lower() for word in CAMEL_RE.findall(text))
+
+def _keyword_matches(words: tuple[str, ...], keyword: tuple[str, ...]) -> bool:
+    n = len(keyword)
+    if n == 1:
+        word = keyword[0]
+        return any((word in w) if word in LOOSE_TOKENS else (w == word) for w in words)
+    return any(words[i:i + n] == keyword for i in range(len(words) - n + 1))
+
+def classify_preset_name(basename: str) -> str:
+    words = _track_tokens(_track_text(basename))
+    best = None
+    for preset in PRESET_PRIORITY:
+        longest = 0
+        for keyword in PRESET_KEYWORDS[preset]:
+            size = len(keyword)
+            if size > longest and _keyword_matches(words, keyword):
+                longest = size
+        if longest and (best is None or longest > best[0]):
+            best = (longest, preset)
+    return f"<PRESET_{best[1] if best else 'GEN'}>"
 
 def _tokenize_worker(args: tuple[Path, str | None]) -> list[int] | None:
     midi_path, preset = args
@@ -105,9 +164,7 @@ class NESTokenizer:
         mid = mido.MidiFile(str(midi_path))
 
         if preset is None:
-            stem_upper = Path(midi_path).stem.upper()
-            matched = next((p for p in self.presets if p.strip("<>").replace("PRESET_", "") in stem_upper), None)
-            preset = matched or "<PRESET_GEN>"
+            preset = classify_preset_name(Path(midi_path).name)
 
         raw_events = []
         for track in mid.tracks:
@@ -218,6 +275,11 @@ class NESTokenizer:
                 pending_vel = 15
 
         for ch in CHANNEL_LIST:
+            if active_pitch[ch] is not None:
+                dt = current_tick - last_tick[ch]
+                tracks[ch].append(mido.Message("note_off", note=active_pitch[ch], velocity=0, time=dt, channel=channel_cfg[ch]["channel"]))
+                last_tick[ch] = current_tick
+                active_pitch[ch] = None
             tracks[ch].append(mido.MetaMessage("end_of_track", time=0))
 
         mid.save(str(out_path))
@@ -269,6 +331,7 @@ class NESTokenizer:
 
         out = []
         pending_vel = None
+        active = {"P1": False, "P2": False, "TR": False, "NO": False}
 
         for tid in ids:
             tkn = self.id_to_token[tid]
@@ -288,7 +351,9 @@ class NESTokenizer:
                     continue
                 if swap_p1_p2 and ch in ("P1", "P2"):
                     ch = "P2" if ch == "P1" else "P1"
-                out.append(self.token_to_id[f"<{ch}_OFF>"])
+                if active.get(ch, False):
+                    out.append(self.token_to_id[f"<{ch}_OFF>"])
+                    active[ch] = False
                 continue
 
             if "_ON_" in tkn:
@@ -301,13 +366,22 @@ class NESTokenizer:
                     ch = "P2" if ch == "P1" else "P1"
                 if ch in ("P1", "P2", "TR"):
                     pitch += shift
-                if pending_vel is not None:
+                if active.get(ch, False):
+                    out.append(self.token_to_id[f"<{ch}_OFF>"])
+                    active[ch] = False
+                if ch != "TR" and pending_vel is not None:
                     out.append(pending_vel)
-                    pending_vel = None
                 out.append(self.token_to_id[f"<{ch}_ON_{pitch}>"])
+                active[ch] = True
+                pending_vel = None
                 continue
 
+            pending_vel = None
             out.append(tid)
+
+        for ch in CHANNEL_LIST:
+            if active[ch]:
+                out.append(self.token_to_id[f"<{ch}_OFF>"])
 
         return out
 

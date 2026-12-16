@@ -13,12 +13,13 @@ from model import WaveFormerNES
 from tokenizer import NESTokenizer
 
 class MusicDataset(Dataset):
-    def __init__(self, sequences: list[list[int]], tokenizer: NESTokenizer, seq_len: int = 512, augment: bool = True, samples_per_epoch: int = 8192):
+    def __init__(self, sequences: list[list[int]], tokenizer: NESTokenizer, seq_len: int = 512, augment: bool = True, samples_per_epoch: int = 8192, deterministic: bool = False):
         self.sequences = sequences
         self.tokenizer = tokenizer
         self.seq_len = seq_len
         self.augment = augment
         self.samples_per_epoch = samples_per_epoch
+        self.deterministic = deterministic
 
     def __len__(self) -> int:
         return self.samples_per_epoch
@@ -31,7 +32,9 @@ class MusicDataset(Dataset):
 
         target_body_len = (self.seq_len + 1) - len(header)
         if len(body) > target_body_len:
-            start = random.randint(0, len(body) - target_body_len)
+            rng = random.Random(idx) if self.deterministic else random
+            max_start = len(body) - target_body_len
+            start = (idx * 17) % (max_start + 1) if self.deterministic else rng.randint(0, max_start)
             chunk = header + body[start : start + target_body_len]
         else:
             chunk = header + body
@@ -100,7 +103,7 @@ def train(dataset_path: str):
     tok = NESTokenizer()
 
     train_ds = MusicDataset(raw["train"], tok, seq_len=config["max_seq_len"], augment=True, samples_per_epoch=8192)
-    val_ds = MusicDataset(raw["val"], tok, seq_len=config["max_seq_len"], augment=False, samples_per_epoch=1024)
+    val_ds = MusicDataset(raw["val"], tok, seq_len=config["max_seq_len"], augment=False, samples_per_epoch=1024, deterministic=True)
 
     train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, drop_last=True)
     val_loader = DataLoader(val_ds, batch_size=batch_size, shuffle=False)
