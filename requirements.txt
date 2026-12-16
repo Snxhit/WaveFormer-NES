@@ -3,3 +3,4 @@ mido
 numpy
 tqdm
 onnxruntime
+onnx
