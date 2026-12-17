@@ -27,6 +27,11 @@ class NESSynth {
         this.channels = { P1: null, P2: null, TR: null, NO: null };
     }
 
+    _setIndicator(ch, on) {
+        const el = document.querySelector(`.channel[data-ch="${ch}"]`);
+        if (el) el.classList.toggle("active", on);
+    }
+
     _createPulseWave(duty) {
         const n = 64;
         const real = new Float32Array(n);
@@ -45,6 +50,7 @@ class NESSynth {
     noteOff(ch, time) {
         const active = this.channels[ch];
         if (!active) {
+            this._setIndicator(ch, false);
             return;
         }
         try {
@@ -53,6 +59,10 @@ class NESSynth {
             active.src.stop(time + 0.015);
         } catch (_) {}
         this.channels[ch] = null;
+        const delay = Math.max(0, (time - this.ctx.currentTime) * 1000);
+        setTimeout(() => {
+            if (!this.channels[ch]) this._setIndicator(ch, false);
+        }, delay + 20);
     }
 
     noteOn(ch, pitch, vel15, time) {
@@ -87,6 +97,7 @@ class NESSynth {
             filter.connect(gainNode);
             src.start(time);
             this.channels[ch] = { src, gain: gainNode };
+            this._setIndicator(ch, true);
             activeNodes.push(src);
             return;
         }
@@ -94,6 +105,7 @@ class NESSynth {
         src.connect(gainNode);
         src.start(time);
         this.channels[ch] = { src, gain: gainNode };
+        this._setIndicator(ch, true);
         activeNodes.push(src);
     }
 
@@ -104,6 +116,7 @@ class NESSynth {
             try { node.stop(); } catch (_) {}
         }
         activeNodes = [];
+        for (const ch of ["P1", "P2", "TR", "NO"]) this._setIndicator(ch, false);
     }
 }
 
@@ -171,8 +184,27 @@ function sampleNextToken(logits, temperature = 0.95, topK = TOP_K) {
     return topIndices[0];
 }
 
-async function init() {
+function setStatus(text, state) {
     const statusEle = document.getElementById("status");
+    const bar = statusEle ? statusEle.closest(".status-bar") : null;
+    if (statusEle) statusEle.textContent = text;
+    if (bar) {
+        if (state) bar.dataset.state = state;
+        else delete bar.dataset.state;
+    }
+}
+
+function syncReadouts() {
+    const temp = document.getElementById("temp");
+    const tempValue = document.getElementById("temp-value");
+    if (temp && tempValue) tempValue.textContent = Number(temp.value).toFixed(2);
+    const timeScale = document.getElementById("time-scale");
+    const timeScaleValue = document.getElementById("time-scale-value");
+    if (timeScale && timeScaleValue) timeScaleValue.textContent = `${Number(timeScale.value).toFixed(1)}x`;
+}
+
+async function init() {
+    syncReadouts();
     try {
         const vocabRes = await fetch("./vocab.json");
         vocab = await vocabRes.json();
@@ -181,20 +213,14 @@ async function init() {
             session = await ort.InferenceSession.create("./waveformer_nes_int8.onnx", {
                 executionProviders: ["wasm"],
             });
-            if (statusEle) {
-                statusEle.textContent = `Ready! Loaded the INT8 ONNX file.`;
-            }
+            setStatus("Ready. INT8 model loaded.", "ready");
         } catch (modelErr) {
             session = null;
-            if (statusEle) {
-                statusEle.textContent = "Fallback, mock mode loaded.";
-                console.log("ONNX file not found: ", modelErr); 
-            }
+            setStatus("Ready. Mock mode (no ONNX model).", "ready");
+            console.log("ONNX file not found: ", modelErr); 
         }
     } catch (err) {
-        if (statusEle) {
-            statusEle.textContent = `Error loading vocab: ${err.message}`;
-        }
+        setStatus(`Error loading vocab: ${err.message}`, "error");
     }
 }
 
@@ -203,111 +229,115 @@ async function run() {
         return;
     }
     isPlaying = true;
+    const runId = (window._runId = (window._runId || 0) + 1);
 
     const btnGen = document.getElementById("btn-gen");
     const btnStop = document.getElementById("btn-stop");
     const logEle = document.getElementById("log");
-    if (btnGen) {
-        btnGen.disabled = true;
-    }
-    if (btnStop) {
-        btnStop.disabled = false;
-    }
-    if (logEle) {
-        logEle.textContent = "";
-    }
+    if (btnGen) btnGen.disabled = true;
+    if (btnStop) btnStop.disabled = false;
+    if (logEle) logEle.textContent = "";
 
-    if (!audioCtx) audioCtx = new(window.AudioContext || window.webkitAudioContext)();
-    if (audioCtx.state === "suspended") {
-        await audioCtx.resume();
-    }
+    try {
+        if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        if (audioCtx.state === "suspended") {
+            await audioCtx.resume();
+        }
 
-    const synth = new NESSynth(audioCtx);
-    window._activeSynth = synth;
+        const synth = new NESSynth(audioCtx);
+        window._activeSynth = synth;
 
-    const presetTok = document.getElementById("preset").value;
-    const temperature = parseFloat(document.getElementById("temp").value);
-    const maxTokens = parseInt(document.getElementById("steps").value, 10);
+        const presetTok = document.getElementById("preset").value;
+        const temperature = parseFloat(document.getElementById("temp").value);
+        const maxTokens = parseInt(document.getElementById("steps").value, 10);
+        const rawScale = parseFloat(document.getElementById("time-scale")?.value || "2.5");
+        const timeScale = Math.min(3.5, Math.max(0.5, Number.isFinite(rawScale) ? rawScale : 2.5));
+        setStatus("Generating...", "playing");
 
-    const bosId = vocab.token_to_id["<BOS>"];
-    const eosId = vocab.token_to_id["<EOS>"];
-    const fallbackPresId = Object.entries(vocab.token_to_id).find(([k]) => k.startsWith("<PRESET_"))?.[1];
-    const presetId = vocab.token_to_id[presetTok] ?? fallbackPresId;
+        const bosId = vocab.token_to_id["<BOS>"];
+        const eosId = vocab.token_to_id["<EOS>"];
+        const fallbackPresId = Object.entries(vocab.token_to_id).find(([k]) => k.startsWith("<PRESET_"))?.[1];
+        const presetId = vocab.token_to_id[presetTok] ?? fallbackPresId;
 
-    const generated = [bosId, presetId];
-    let playheadTime = audioCtx.currentTime + 0.15;
-    let pendingVel = 15;
-    const mockGen = session ? null : mockTokenStream(vocab);
+        const generated = [bosId, presetId];
+        let playheadTime = audioCtx.currentTime + 0.15;
+        let pendingVel = 15;
+        const mockGen = session ? null : mockTokenStream(vocab);
 
-    for (let step = 0; step < maxTokens && isPlaying; step++) {
-        let nextId;
+        for (let step = 0; step < maxTokens && isPlaying && runId === window._runId; step++) {
+            let nextId;
 
-        if (session) {
-            const context = generated.length <= MAX_SEQ_LEN ? generated : [...generated.slice(0, 2), ...generated.slice(-(MAX_SEQ_LEN - 2))];
-
-            const inputTensor = new ort.Tensor("int64", BigInt64Array.from(context.map(BigInt)), [1, context.length]);
-            const results = await session.run({ input_ids: inputTensor });
-            const logitsData = results.logits.data;
-            const offset = (context.length - 1) * vocab.vocab_size;
-            const lastLogits = logitsData.subarray(offset, offset + vocab.vocab_size);
-
-            nextId = sampleNextToken(lastLogits, temperature, TOP_K);
-        } else {
-            const next = mockGen.next();
-            if (next.done) {
-                break;
+            if (session) {
+                const context = generated.length <= MAX_SEQ_LEN ? generated : [...generated.slice(0, 2), ...generated.slice(-(MAX_SEQ_LEN - 2))];
+                const inputTensor = new ort.Tensor("int64", BigInt64Array.from(context.map(BigInt)), [1, context.length]);
+                const results = await session.run({ input_ids: inputTensor });
+                const logitsData = results.logits.data;
+                const offset = (context.length - 1) * vocab.vocab_size;
+                const lastLogits = logitsData.subarray(offset, offset + vocab.vocab_size);
+                nextId = sampleNextToken(lastLogits, temperature, TOP_K);
+            } else {
+                const next = mockGen.next();
+                if (next.done) break;
+                nextId = next.value;
             }
-            nextId = next.value;
+
+            generated.push(nextId);
+            const tokStr = vocab.id_to_token[String(nextId)] || "<PAD>";
+            if (logEle) {
+                logEle.textContent += tokStr + " ";
+            }
+            if (nextId === eosId) break;
+
+            playheadTime = Math.max(playheadTime, audioCtx.currentTime + 0.02);
+
+            if (tokStr.startsWith("<TIME_")) {
+                playheadTime += parseInt(tokStr.slice(6, -1), 10) * 0.01 * timeScale;
+            } else if (tokStr.startsWith("<VEL_")) {
+                pendingVel = parseInt(tokStr.slice(5, -1), 10);
+            } else if (tokStr.endsWith("_OFF>")) {
+                synth.noteOff(tokStr.slice(1, 3), playheadTime);
+            } else if (tokStr.includes("_ON_")) {
+                const ch = tokStr.slice(1, 3);
+                const pitch = parseInt(tokStr.slice(7, -1), 10);
+                synth.noteOn(ch, pitch, pendingVel, playheadTime);
+                pendingVel = 15;
+            }
+
+            if (step % 8 === 0) {
+                await new Promise((r) => setTimeout(r, 0));
+            }
         }
 
-        generated.push(nextId);
-        const tokStr = vocab.id_to_token[String(nextId)] || "<PAD>";
-        if (logEle) {
-            logEle.textContent += tokStr + " ";
-        }
-        if (nextId === eosId) {
-            break;
+        const endTime = Math.max(playheadTime + 0.05, audioCtx.currentTime + 0.05);
+        for (const ch of ["P1", "P2", "TR", "NO"]) {
+            synth.noteOff(ch, endTime);
         }
 
-        playheadTime = Math.max(playheadTime, audioCtx.currentTime + 0.02);
-
-        if (tokStr.startsWith("<TIME_")) {
-            playheadTime += parseInt(tokStr.slice(6, -1), 10) * 0.01;
-        } else if (tokStr.startsWith("<VEL_")) {
-            pendingVel = parseInt(tokStr.slice(5, -1), 10);
-        } else if (tokStr.endsWith("_OFF>")) {
-            synth.noteOff(tokStr.slice(1, 3), playheadTime);
-        } else if (tokStr.includes("_ON_")) {
-            const ch = tokStr.slice(1, 3);
-            const pitch = parseInt(tokStr.slice(7, -1), 10);
-            synth.noteOn(ch, pitch, pendingVel, playheadTime);
-            pendingVel = 15;
+        if (isPlaying && runId === window._runId) {
+            setStatus(`Playing... ${generated.length} tokens.`, "playing");
+            while (isPlaying && runId === window._runId && audioCtx.currentTime < endTime - 0.02) {
+                const remaining = (endTime - audioCtx.currentTime) * 1000;
+                await new Promise((r) => setTimeout(r, Math.min(remaining, 100)));
+            }
         }
 
-        if (step % 8 === 0) {
-            await new Promise((r) => setTimeout(r, 0));
-        }
-    }
-
-
-    for (const ch of ["P1", "P2", "TR", "NO"]) {
-        synth.noteOff(ch, playheadTime + 0.05);
-    }
-    isPlaying = false;
-    if (btnGen) {
-        btnGen.disabled = false;
-    }
-    if (btnStop) {
-        btnStop.disabled = true;
-    }
-
-    const statusEle = document.getElementById("status");
-    if (statusEle) {
-        statusEle.textContent = `Generated ${generated.length} tokens.`;
+        if (runId !== window._runId) return;
+        isPlaying = false;
+        if (btnGen) btnGen.disabled = false;
+        if (btnStop) btnStop.disabled = true;
+        setStatus(`Generated ${generated.length} tokens.`, "ready");
+    } catch (err) {
+        console.error(err);
+        isPlaying = false;
+        if (window._activeSynth) window._activeSynth.stopAll();
+        if (btnGen) btnGen.disabled = false;
+        if (btnStop) btnStop.disabled = true;
+        setStatus(`Error: ${err.message || err}`, "error");
     }
 }
 
 function stopPlayback() {
+    window._runId = (window._runId || 0) + 1;
     isPlaying = false;
     if (window._activeSynth) {
         window._activeSynth.stopAll();
@@ -320,9 +350,19 @@ function stopPlayback() {
     if (btnStop) {
         btnStop.disabled = true;
     }
+    setStatus("Stopped.", "ready");
 }
 
-window.addEventListener("DOMContentLoaded", init);
+function bindUi() {
+    document.getElementById("btn-gen").addEventListener("click", run);
+    document.getElementById("btn-stop").addEventListener("click", stopPlayback);
+    document.getElementById("temp").addEventListener("input", syncReadouts);
+    document.getElementById("time-scale").addEventListener("input", syncReadouts);
+}
 
-document.getElementById("btn-gen").addEventListener("click", run);
-document.getElementById("btn-stop").addEventListener("click", stopPlayback);
+if (document.readyState === "loading") {
+    window.addEventListener("DOMContentLoaded", () => { bindUi(); init(); });
+} else {
+    bindUi();
+    init();
+}

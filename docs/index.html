@@ -1,35 +1,97 @@
 <!DOCTYPE html>
 <html lang="en">
-    <head>
-        <meta charset="UTF-8" />
-        <meta name="viewport" content="width=device-width", initial-scale="1.0" />
-        <title>WaveFormer-NES</title>
-        <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.wasm.min.js"></script>
-    </head>
-    <body>
-        <h1>WaveFormer-NES Engine</h1>
-        <p id="status">Loading vocab & model...</p>
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>WaveFormer-NES</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="./style.css" />
+    <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.wasm.min.js"></script>
+</head>
+<body>
+    <main class="app">
+        <header class="header">
+            <p class="eyebrow">NES / ONNX</p>
+            <h1>WaveFormer-NES</h1>
+            <p class="subtitle">Client-side 4-channel ONNX chiptune synth</p>
+        </header>
 
-        <label>Preset:
-            <select id="preset">
-                <option value="<PRESET_STAGE>">STAGE</option>
-                <option value="<PRESET_BOSS>">BOSS</option>
-                <option value="<PRESET_OVERWORLD>">OVERWORLD</option>
-                <option value="<PRESET_DUNGEON>">DUNGEON</option>
-                <option value="<PRESET_TITLE>">TITLE</option>
-                <option value="<PRESET_JINGLE>">JINGLE</option>
-                <option value="<PRESET_ENDING>">ENDING</option>
-                <option value="<PRESET_GENERAL>">GENERAL</option>
-            </select>
-        </label>
+        <p class="intro">This is a small browser experiment that makes NES-style chiptune on the fly with an ONNX model. Pick a preset for the mood, use Temperature to dial the randomness up or down, set Tokens for how long it should go, and adjust Time scale to stretch or tighten the playback. Generate &amp; Play starts a new take, Stop cuts it off, and the four channel lights show which voices are active.</p>
 
-        <label>Temp: <input id="temp" type="number" value="0.95" step="0.05" min="0.1" max="2.0" /></label>
-        <label>Tokens: <input id="steps" type="number" value="512" step="64" min="64" max="2048" /></label>
+        <div class="status-bar" aria-live="polite">
+            <span class="status-dot" aria-hidden="true"></span>
+            <p id="status">Loading vocab &amp; model...</p>
+        </div>
 
-        <button id="btn-gen">Generate & Play</button>
-        <button id="btn-stop" disabled>Stop</button>
+        <section class="panel controls" aria-label="Controls">
+            <div class="field">
+                <label for="preset">Preset</label>
+                <select id="preset">
+                    <option value="<PRESET_STAGE>">STAGE</option>
+                    <option value="<PRESET_BOSS>">BOSS</option>
+                    <option value="<PRESET_OVERWORLD>">OVERWORLD</option>
+                    <option value="<PRESET_DUNGEON>">DUNGEON</option>
+                    <option value="<PRESET_TITLE>">TITLE</option>
+                    <option value="<PRESET_JINGLE>">JINGLE</option>
+                    <option value="<PRESET_ENDING>">ENDING</option>
+                    <option value="<PRESET_GENERAL>">GENERAL</option>
+                </select>
+            </div>
 
-        <pre id="log"></pre>
-        <script src=./app.js></script>
-    </body>
+            <div class="field field-wide">
+                <div class="label-row">
+                    <label for="temp">Temperature</label>
+                    <span id="temp-value" class="value">0.95</span>
+                </div>
+                <input id="temp" type="range" value="0.95" step="0.05" min="0.1" max="2.0" />
+            </div>
+
+            <div class="field">
+                <label for="steps">Tokens</label>
+                <input id="steps" type="number" value="512" step="64" min="64" max="2048" />
+            </div>
+
+            <div class="field field-wide">
+                <div class="label-row">
+                    <label for="time-scale">Time scale</label>
+                    <span id="time-scale-value" class="value">2.5x</span>
+                </div>
+                <input id="time-scale" type="range" value="2.5" step="0.1" min="0.5" max="3.5" />
+            </div>
+        </section>
+
+        <div class="actions">
+            <button id="btn-gen" class="btn btn-primary">
+                <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                    <path d="M4 2.8 12.5 8 4 13.2z" />
+                </svg>
+                <span>Generate &amp; Play</span>
+            </button>
+            <button id="btn-stop" class="btn btn-secondary" disabled>
+                <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                    <rect x="3.5" y="3.5" width="9" height="9" />
+                </svg>
+                <span>Stop</span>
+            </button>
+        </div>
+
+        <section class="panel channels" aria-label="Channels">
+            <div class="channel" data-ch="P1"><span class="led"></span><span class="ch-label">P1</span></div>
+            <div class="channel" data-ch="P2"><span class="led"></span><span class="ch-label">P2</span></div>
+            <div class="channel" data-ch="TR"><span class="led"></span><span class="ch-label">TR</span></div>
+            <div class="channel" data-ch="NO"><span class="led"></span><span class="ch-label">NO</span></div>
+        </section>
+
+        <section class="panel log-panel" aria-label="Token log">
+            <div class="label-row">
+                <label for="log">Token log</label>
+                <span class="value muted">raw output</span>
+            </div>
+            <pre id="log"></pre>
+        </section>
+    </main>
+    <script src="./app.js"></script>
+</body>
 </html>
