@@ -6,4 +6,3 @@ src/__pycache__/
 data/
 build/
 !data/README.md
-docs/vocab.json

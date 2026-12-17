@@ -389,6 +389,7 @@ class NESTokenizer:
 if __name__ == "__main__":
     tknzr = NESTokenizer()
     tknzr.save_vocab("vocab.json")
+    tknzr.save_vocab("docs/vocab.json")
     print(f"Vocab built successfully, tokens saved to vocab.json")
 
     tknzr.build_dataset(train_dir="data/midi/train", val_dir="data/midi/valid", out_path="data/processed/dataset.json")
