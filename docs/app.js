@@ -1,3 +1,4 @@
+let vocab = null;
 let audioCtx = null;
 let isPlaying = false;
 let activeNodes = [];
@@ -99,51 +100,118 @@ class NESSynth {
     }
 }
 
-function playEventStrings(synth, tokenStrings) {
-    let playheadTime = audioCtx.currentTime + 0.15;
-    let pendingVel = 15;
+function* mockTokenStream(vocabObj) {
+    const tok_to_id = vocabObj.token_to_id;
+    console.log(tok_to_id);
+    const test = [
+        "<VEL_12>", "<P1_ON_64>", "<TR_ON_40>", "<TIME_15>",
+        "<P1_ON_67>", "<TIME_15>",
+        "<P1_ON_71>", "<VEL_10>", "<NO_ON_12>", "<TIME_15>",
+        "<P1_ON_72>", "<TR_ON_45>", "<TIME_30>",
+        "<P1_OFF>", "<TR_OFF>", "<NO_OFF>", "<TIME_10>",
+    ];
+    for (let loop = 0; loop < 8; loop++) {
+        for (const tok of test) {
+            if (tok_to_id[tok] !== undefined) {
+                yield tok_to_id[tok];
+            }
+        }
+    }
+    yield tok_to_id["<EOS>"];
+}
 
-    for (const tokStr of tokenStrings) {
-        if (tokStr.startsWith("<TIME_")) {
-            const ticks = parseInt(tokStr.slice(6, -1), 10);
-            playheadTime += ticks * 0.01;
-        } else if (tokStr.startsWith("<VEL_")) {
-            pendingVel = parseInt(tokStr.slice(5, -1), 10);
-        } else if (tokStr.endsWith("_OFF>")) {
-            synth.noteOff(tokStr.slice(1, 3), playheadTime);
-        } else if (tokStr.includes("_ON_")) {
-            const ch = tokStr.slice(1, 3);
-            const pitch = parseInt(tokStr.slice(7, -1), 10);
-            synth.noteOn(ch, pitch, pendingVel, playheadTime);
-            pendingVel = 15;
+async function init() {
+    const statusEle = document.getElementById("status");
+    try {
+        // put vocab in docs/, relative path to root didnt work
+        const vocabRes = await fetch("./vocab.json");
+        vocab = await vocabRes.json();
+        if (statusEle) {
+            statusEle.textContent = `Ready! Loaded vocab ${vocab.vocab_size} tokens.`;
+        }
+    } catch (err) {
+        if (statusEle) {
+            statusEle.textContent = `Error loading vocab: ${err.message}`;
         }
     }
 }
 
 async function run() {
-    if (isPlaying) return;
+    if (!vocab || isPlaying) {
+        return;
+    }
     isPlaying = true;
 
-    if (!audioCtx) {
-        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-        if (audioCtx.state === "suspended") {
-            await audioCtx.resume();
-        }
+    const btnGen = document.getElementById("btn-gen");
+    const btnStop = document.getElementById("btn-stop");
+    const logEle = document.getElementById("log");
+    if (btnGen) {
+        btnGen.disabled = true;
+    }
+    if (btnStop) {
+        btnStop.disabled = false;
+    }
+    if (logEle) {
+        logEle.textContent = "";
+    }
+
+    if (!audioCtx) audioCtx = new(window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === "suspended") {
+        await audioCtx.resume();
     }
 
     const synth = new NESSynth(audioCtx);
     window._activeSynth = synth;
 
-    const test = [
-        "<VEL_12>", "<P1_ON_64>", "<TR_ON_40>", "<TIME_15>", "<P1_ON_67>", "<TIME_15>", "<P1_ON_71>", "<VEL_10>", "<NO_ON_12>", "<TIME_15>", "<P1_ON_72>", "<TR_ON_45>", "<TIME_30>", "<P1_OFF>", "<TR_OFF>", "<NO_OFF>", "<TIME_10>",
-    ];
+    const presetTok = document.getElementById("preset").value;
+    const maxToks = parseInt(document.getElementById("steps").value, 10);
 
-    const fullSequence = Array(4).fill(test).flat();
-    playEventStrings(synth, fullSequence);
+    const bosId = vocab.token_to_id["<BOS>"];
+    const eosId = vocab.token_to_id["<EOS>"];
+    const presetId = vocab.token_to_id[presetTok] ?? vocab.token_to_id["<PRESET_GENERAL>"];
 
+    const generated = [bosId, presetId];
+    let playheadTime = audioCtx.currentTime + 0.15;
+    let pendingVel = 15;
+    const mockGen = mockTokenStream(vocab);
+
+    for (let step = 0; step < maxToks && isPlaying; step++) {
+        const next = mockGen.next();
+        if (next.done) {
+            break;
+        }
+
+        const nextId = next.value;
+        generated.push(nextId);
+
+        const tokStr = vocab.id_to_token[String(nextId)];
+        if (logEle) {
+            logEle.textContent += tokStr + " ";
+        }
+        if (nextId === eosId) {
+            break;
+        }
+
+        if (tokStr.startsWith("<TIME_")) {
+            playheadTime += parseInt(tokStr.slice(6, -1), 10) * 0.01;
+        } else if (tokStr.startsWith("<VEL_")) {
+            pendingVel = parseInt(tokStr.slice(5, -1), 10);
+        } else if (tokStr.endsWith("_OFF>")) {
+            synth.noteOff(tokStr.slice(1, 3), playheadTime);
+        } else if (tokStr.includes("_ON_")) {
+            let ch = tokStr.slice(1, 3);
+            let pitch = parseInt(tokStr.slice(7, -1), 10);
+            synth.noteOn(ch, pitch, pendingVel, playheadTime);
+            pendingVel = 15;
+        }
+
+        if (step % 8 === 0) {
+            await new Promise((r) => setTimeout(r, 0));
+        }
+    }
     const statusEle = document.getElementById("status");
     if (statusEle) {
-        statusEle.textContent = "Playing hardcoded synth test.";
+        statusEle.textContent = `Streaamed ${generated.length} mock tokens!`;
     }
 }
 
@@ -152,13 +220,17 @@ function stopPlayback() {
     if (window._activeSynth) {
         window._activeSynth.stopAll();
     }
+    const btnGen = document.getElementById("btn-gen");
+    const btnStop = document.getElementById("btn-stop");
+    if (btnGen) {
+        btnGen.disabled = false;
+    }
+    if (btnStop) {
+        btnStop.disabled = true;
+    }
 }
 
-window.addEventListener("DOMContentLoaded", () => {
-    const statusEle = document.getElementById("status");
-    if (statusEle) {
-        statusEle.textContent = "Testing phase ready.";
-    }
-    document.getElementById("btn-gen").addEventListener("click", run);
-    document.getElementById("btn-stop").addEventListener("click", stopPlayback);
-})
+window.addEventListener("DOMContentLoaded", init);
+
+document.getElementById("btn-gen").addEventListener("click", run);
+document.getElementById("btn-stop").addEventListener("click", stopPlayback);
