@@ -1,3 +1,10 @@
+ort.env.wasm.wasmPaths = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/";
+ort.env.wasm.numThreads = 1;
+
+const MAX_SEQ_LEN = 512;
+const TOP_K = 32;
+
+let session = null;
 let vocab = null;
 let audioCtx = null;
 let isPlaying = false;
@@ -120,14 +127,64 @@ function* mockTokenStream(vocabObj) {
     yield tok_to_id["<EOS>"];
 }
 
+function sampleNextToken(logits, temperature = 0.95, topK = TOP_K) {
+    const scaled = new Float32Array(logits.length);
+    const invTemp = 1.0 / Math.max(temperature, 1e-5);
+
+    for (let i = 0; i < logits.length; i++) {
+        scaled[i] = logits[i] * invTemp;
+    }
+    scaled[0] = -1e9;
+    scaled[1] = -1e9;
+
+    const indices = Array.from({ length: scaled.length }, (_, i) => i);
+    indices.sort((a, b) => scaled[b] - scaled[a]);
+    const topIndices = indices.slice(0, topK);
+
+    let maxLogit = -Infinity;
+    for (const idx of topIndices) {
+        if (scaled[idx] > maxLogit) {
+            maxLogit = scaled[idx];
+        }
+    }
+
+    let sumExp = 0;
+    const probs = new Float32Array(topK);
+    for (let i = 0; i < topK; i++) {
+        const e = Math.exp(scaled[topIndices[i]] - maxLogit);
+        probs[i] = e;
+        sumExp += e;
+    }
+
+    let r = Math.random() * sumExp;
+    for (let i = 0; i < topK; i++) {
+        r -= probs[i];
+        if (r <= 0) {
+            return topIndices[i];
+        }
+    }
+    return topIndices[0];
+}
+
 async function init() {
     const statusEle = document.getElementById("status");
     try {
-        // put vocab in docs/, relative path to root didnt work
         const vocabRes = await fetch("./vocab.json");
         vocab = await vocabRes.json();
-        if (statusEle) {
-            statusEle.textContent = `Ready! Loaded vocab ${vocab.vocab_size} tokens.`;
+
+        try {
+            session = await ort.InferenceSession.create("./waveformer_nes_int8.onnx", {
+                executionProviders: ["wasm"],
+            });
+            if (statusEle) {
+                statusEle.textContent = `Ready! Loaded the INT8 ONNX file.`;
+            }
+        } catch (modelErr) {
+            session = null;
+            if (statusEle) {
+                statusEle.textContent = "Fallback, mock mode loaded.";
+                console.log("ONNX file not found: ", modelErr); 
+            }
         }
     } catch (err) {
         if (statusEle) {
@@ -164,7 +221,8 @@ async function run() {
     window._activeSynth = synth;
 
     const presetTok = document.getElementById("preset").value;
-    const maxToks = parseInt(document.getElementById("steps").value, 10);
+    const temperature = parseFloat(document.getElementById("temp").value);
+    const maxTokens = parseInt(document.getElementById("steps").value, 10);
 
     const bosId = vocab.token_to_id["<BOS>"];
     const eosId = vocab.token_to_id["<EOS>"];
@@ -173,18 +231,31 @@ async function run() {
     const generated = [bosId, presetId];
     let playheadTime = audioCtx.currentTime + 0.15;
     let pendingVel = 15;
-    const mockGen = mockTokenStream(vocab);
+    const mockGen = session ? null : mockTokenStream(vocab);
 
-    for (let step = 0; step < maxToks && isPlaying; step++) {
-        const next = mockGen.next();
-        if (next.done) {
-            break;
+    for (let step = 0; step < maxTokens && isPlaying; step++) {
+        let nextId;
+
+        if (session) {
+            const context = generated.length <= MAX_SEQ_LEN ? generated : [...generated.slice(0, 2), ...generated.slice(-(MAX_SEQ_LEN - 2))];
+
+            const inputTensor = new ort.Tensor("int64", BigInt64Array.from(context.map(BigInt)), [1, context.length]);
+            const results = await session.run({ input_ids: inputTensor });
+            const logitsData = results.logits.data;
+            const offset = (context.length - 1) * vocab.vocab_size;
+            const lastLogits = logitsData.subarray(offset, offset + vocab.vocab_size);
+
+            nextId = sampleNextToken(lastLogits, temperature, TOP_K);
+        } else {
+            const next = mockGen.next();
+            if (next.done) {
+                break;
+            }
+            nextId = next.value;
         }
 
-        const nextId = next.value;
         generated.push(nextId);
-
-        const tokStr = vocab.id_to_token[String(nextId)];
+        const tokStr = vocab.id_to_token[String(nextId)] || "<PAD>";
         if (logEle) {
             logEle.textContent += tokStr + " ";
         }
@@ -199,8 +270,8 @@ async function run() {
         } else if (tokStr.endsWith("_OFF>")) {
             synth.noteOff(tokStr.slice(1, 3), playheadTime);
         } else if (tokStr.includes("_ON_")) {
-            let ch = tokStr.slice(1, 3);
-            let pitch = parseInt(tokStr.slice(7, -1), 10);
+            const ch = tokStr.slice(1, 3);
+            const pitch = parseInt(tokStr.slice(7, -1), 10);
             synth.noteOn(ch, pitch, pendingVel, playheadTime);
             pendingVel = 15;
         }
@@ -209,9 +280,10 @@ async function run() {
             await new Promise((r) => setTimeout(r, 0));
         }
     }
+
     const statusEle = document.getElementById("status");
     if (statusEle) {
-        statusEle.textContent = `Streaamed ${generated.length} mock tokens!`;
+        statusEle.textContent = `Generated ${generated.length} tokens.`;
     }
 }
 
