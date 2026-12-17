@@ -136,6 +136,11 @@ function sampleNextToken(logits, temperature = 0.95, topK = TOP_K) {
     }
     scaled[0] = -1e9;
     scaled[1] = -1e9;
+    for (const [tok, id] of Object.entries(vocab.token_to_id)) {
+        if (tok.startsWith("<PRESET_")) {
+            scaled[id] = -1e9;
+        }
+    }
 
     const indices = Array.from({ length: scaled.length }, (_, i) => i);
     indices.sort((a, b) => scaled[b] - scaled[a]);
@@ -226,7 +231,8 @@ async function run() {
 
     const bosId = vocab.token_to_id["<BOS>"];
     const eosId = vocab.token_to_id["<EOS>"];
-    const presetId = vocab.token_to_id[presetTok] ?? vocab.token_to_id["<PRESET_GENERAL>"];
+    const fallbackPresId = Object.entries(vocab.token_to_id).find(([k]) => k.startsWith("<PRESET_"))?.[1];
+    const presetId = vocab.token_to_id[presetTok] ?? fallbackPresId;
 
     const generated = [bosId, presetId];
     let playheadTime = audioCtx.currentTime + 0.15;
@@ -263,6 +269,8 @@ async function run() {
             break;
         }
 
+        playheadTime = Math.max(playheadTime, audioCtx.currentTime + 0.02);
+
         if (tokStr.startsWith("<TIME_")) {
             playheadTime += parseInt(tokStr.slice(6, -1), 10) * 0.01;
         } else if (tokStr.startsWith("<VEL_")) {
@@ -279,6 +287,18 @@ async function run() {
         if (step % 8 === 0) {
             await new Promise((r) => setTimeout(r, 0));
         }
+    }
+
+
+    for (const ch of ["P1", "P2", "TR", "NO"]) {
+        synth.noteOff(ch, playheadTime + 0.05);
+    }
+    isPlaying = false;
+    if (btnGen) {
+        btnGen.disabled = false;
+    }
+    if (btnStop) {
+        btnStop.disabled = true;
     }
 
     const statusEle = document.getElementById("status");
