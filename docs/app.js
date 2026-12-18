@@ -203,23 +203,82 @@ function syncReadouts() {
     if (timeScale && timeScaleValue) timeScaleValue.textContent = `${Number(timeScale.value).toFixed(1)}x`;
 }
 
+function setLoadProgress(label, pct, state) {
+    const wrap = document.getElementById("load-wrap");
+    const bar = document.getElementById("load-bar");
+    const pctEl = document.getElementById("load-pct");
+    const labelEl = document.getElementById("load-label");
+    const track = wrap ? wrap.querySelector(".load-track") : null;
+    const clamped = Math.max(0, Math.min(100, pct));
+    if (labelEl) labelEl.textContent = label;
+    if (pctEl) pctEl.textContent = `${Math.round(clamped)}%`;
+    if (bar) bar.style.width = `${clamped}%`;
+    if (track) track.setAttribute("aria-valuenow", String(Math.round(clamped)));
+    if (wrap) {
+        if (state) wrap.dataset.state = state;
+        else delete wrap.dataset.state;
+    }
+}
+
+async function fetchWithProgress(url, label, onProgress) {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`${label} (${res.status})`);
+    const total = Number(res.headers.get("content-length") || 0);
+    if (!res.body) {
+        const buf = await res.arrayBuffer();
+        onProgress(1);
+        return new Uint8Array(buf);
+    }
+    const reader = res.body.getReader();
+    const chunks = [];
+    let received = 0;
+    while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        received += value.byteLength;
+        if (total) onProgress(received / total);
+    }
+    const out = new Uint8Array(received);
+    let offset = 0;
+    for (const chunk of chunks) {
+        out.set(chunk, offset);
+        offset += chunk.byteLength;
+    }
+    onProgress(1);
+    return out;
+}
+
 async function init() {
     syncReadouts();
+    const btnGen = document.getElementById("btn-gen");
+    if (btnGen) btnGen.disabled = true;
+    setLoadProgress("Loading vocab", 2, "loading");
     try {
         const vocabRes = await fetch("./vocab.json");
+        if (!vocabRes.ok) throw new Error(`vocab (${vocabRes.status})`);
         vocab = await vocabRes.json();
+        setLoadProgress("Loading model", 8, "loading");
 
         try {
-            session = await ort.InferenceSession.create("./waveformer_nes_int8.onnx", {
+            const modelBytes = await fetchWithProgress("./waveformer_nes_int8.onnx", "model", (p) => {
+                setLoadProgress("Loading model", 8 + p * 86, "loading");
+            });
+            setLoadProgress("Starting model", 96, "loading");
+            session = await ort.InferenceSession.create(modelBytes.buffer, {
                 executionProviders: ["wasm"],
             });
+            setLoadProgress("Model ready", 100, "ready");
             setStatus("Ready. INT8 model loaded.", "ready");
         } catch (modelErr) {
             session = null;
+            setLoadProgress("Model unavailable, using fallback", 100, "fallback");
             setStatus("Ready. Mock mode (no ONNX model).", "ready");
-            console.log("ONNX file not found: ", modelErr); 
+            console.log("ONNX file not found: ", modelErr);
         }
+        if (btnGen) btnGen.disabled = false;
     } catch (err) {
+        setLoadProgress("Load failed", 100, "error");
         setStatus(`Error loading vocab: ${err.message}`, "error");
     }
 }

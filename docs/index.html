@@ -28,6 +28,16 @@
             <p id="status">Loading vocab &amp; model...</p>
         </div>
 
+        <div class="load-wrap" id="load-wrap">
+            <div class="load-meta">
+                <span class="load-label" id="load-label">Loading model</span>
+                <span class="load-pct" id="load-pct">0%</span>
+            </div>
+            <div class="load-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Model load progress">
+                <div class="load-bar" id="load-bar"></div>
+            </div>
+        </div>
+
         <section class="panel controls" aria-label="Controls">
             <div class="field">
                 <label for="preset">Preset</label>
@@ -66,7 +76,7 @@
         </section>
 
         <div class="actions">
-            <button id="btn-gen" class="btn btn-primary">
+            <button id="btn-gen" class="btn btn-primary" disabled>
                 <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
                     <path d="M4 2.8 12.5 8 4 13.2z" />
                 </svg>
