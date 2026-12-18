@@ -184,6 +184,131 @@ function sampleNextToken(logits, temperature = 0.95, topK = TOP_K) {
     return topIndices[0];
 }
 
+// fml i dont understand SMF docs
+function writeVarLen(value) {
+    const bytes = [value & 0x7f];
+    value >>= 7;
+    while (value > 0) {
+        bytes.unshift((value & 0x7f) | 0x80);
+        value >>= 7;
+    }
+    return bytes;
+}
+
+function uint16BE(v) {
+    return [(v >> 8) & 0xff, v & 0xff];
+}
+
+function uint32BE(v) {
+    return [(v >> 24) & 0xff, (v >> 16) & 0xff, (v >> 8) & 0xff, v & 0xff];
+}
+
+function tokensToMidiBytes(tokenIds, vocabObj, timeScale = 1.0) {
+    // hardcoded hexadec numbers are from SMF
+    const tpb = 22050;
+    const ticksPer10ms = 441 * timeScale;
+
+    const channels = ["P1", "P2", "TR", "NO"];
+    const midiChannels = { P1: 0, P2: 1, TR: 2, NO: 9 };
+    const tracker = { P1: [], P2: [], TR: [], NO: [] };
+    const lastTick = { P1: 0, P2: 0, TR: 0, NO: 0 };
+    const activePitch = { P1: null, P2: null, TR: null, NO: null };
+
+    for (const ch of channels) {
+        const nameBytes = Array.from(ch.toLowerCase()).map((c) => c.charCodeAt(0));
+        tracker[ch].push(0x00, 0xff, 0x03, nameBytes.length, ...nameBytes);
+    }
+
+    let currentTick = 0;
+    let pendingVel = 15;
+
+    for (const tid of tokenIds) {
+        const tok = vocabObj.id_to_token[String(tid)] || "<PAD>";
+        if (tok == "<PAD>" || tok == "<BOS>" || tok.startsWith("<PRESET_")) {
+            continue;
+        }
+        if (tok == "<EOS>") {
+            break;
+        }
+
+        if (tok.startsWith("<TIME_")) {
+            const steps = parseInt(tok.slice(6, -1), 10);
+            currentTick += Math.round(steps * ticksPer10ms);
+        } else if (tok.startsWith("<VEL_")) {
+            pendingVel = parseInt(tok.slice(5, -1), 10);
+        } else if (tok.endsWith("_OFF>")) {
+            const ch = tok.slice(1, 3);
+            if (activePitch[ch] !== null) {
+                const dt = currentTick - lastTick[ch];
+                tracker[ch].push(...writeVarLen(dt), 0x80 | midiChannels[ch], activePitch & 0x7f, 0x00);
+                lastTick[ch] = currentTick;
+                activePitch[ch] = null;
+            }
+        } else if (tok.includes("_ON_")) {
+            const ch = tok.slice(1, 3);
+            const pitch = parseInt(tok.slice(7, -1), 10);
+
+            if (activeNodes[ch] != null) {
+                const dt = currentTick - lastTick[ch];
+                tracker[ch].push(...writeVarLen(dt), 0x80 | midiChannels[ch], activePitch[ch] & 0x7f, 0x00);
+                lastTick[ch] = currentTick;
+            }
+
+            const dt = currentTick - lastTick[ch];
+            const rawVel = ch === "TR" ? 1 : pendingVel;
+            // normalise vel, convert to MIDI values (unlike dataset)
+            const midiVel = Math.max(1, Math.min(127, Math.round((rawVel / 15) * 127)));
+            tracker[ch].push(...writeVarLen(dt),  0x90 | midiChannels[ch], pitch & 0x7f, midiVel);
+            
+            lastTick[ch] = currentTick;
+            activePitch[ch] = pitch;
+            pendingVel = 15;
+        }
+    }
+
+    const tracks = [];
+    for (const ch of channels) {
+        if (activePitch[ch] !== null) {
+            const dt = currentTick - lastTick[ch];
+            tracker[ch].push(...writeVarLen(dt), 0x80 | midiChannels[ch], activePitch[ch] & 0x7f, 0x00);
+        }
+        tracker[ch].push(0x00, 0xff, 0x2f, 0x00);
+        tracks.push([0x4d, 0x54, 0x72, 0x6b, ...uint32BE(tracker[ch].length), ...tracker[ch]]);
+    }
+
+    const header = [0x4d, 0x54, 0x68, 0x64, ...uint32BE(6), ...uint16BE(1), ...uint16BE(tracks.length), ...uint16BE(tpb)];
+
+    const allBytes = [...header];
+    for (const t of tracks) {
+        allBytes.push(...t);
+    }
+    return new Uint8Array(allBytes);
+}
+
+let lastGenedTokens = [];
+let lastPresetName = "general";
+
+function midiExport() {
+    if (!lastGenedTokens.length || !vocab) {
+        return;
+    }
+
+    const timeScaleEle = document.getElementById("time-scale");
+    const timeScale = parseFloat(timeScaleEle.value);
+
+    const midiBytes = tokensToMidiBytes(lastGenedTokens, vocab, timeScale);
+    const blob = new Blob([midiBytes], { type: "audio/midi" });
+    const url = URL.createObjectURL(blob);
+
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `waveformer_${lastPresetName.toLowerCase()}_${Date.now()}.mid`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+}
+
 function setStatus(text, state) {
     const statusEle = document.getElementById("status");
     const bar = statusEle ? statusEle.closest(".status-bar") : null;
@@ -292,10 +417,15 @@ async function run() {
 
     const btnGen = document.getElementById("btn-gen");
     const btnStop = document.getElementById("btn-stop");
+    const btnSave = document.getElementById("btn-save");
     const logEle = document.getElementById("log");
     if (btnGen) btnGen.disabled = true;
     if (btnStop) btnStop.disabled = false;
+    if (btnSave) btnSave.disabled = true;
     if (logEle) logEle.textContent = "";
+
+    lastGenedTokens = [];
+    lastPresetName = document.getElementById("preset").value.replace(/<PRESET_|>/g, "");
 
     try {
         if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
@@ -367,6 +497,13 @@ async function run() {
             }
         }
 
+        if (isPlaying && runId === window._runId && generated.length > 2) {
+            lastGenedTokens = generated;
+            if (btnSave) {
+                btnSave.disabled = false;
+            }
+        }
+
         const endTime = Math.max(playheadTime + 0.05, audioCtx.currentTime + 0.05);
         for (const ch of ["P1", "P2", "TR", "NO"]) {
             synth.noteOff(ch, endTime);
@@ -415,6 +552,7 @@ function stopPlayback() {
 function bindUi() {
     document.getElementById("btn-gen").addEventListener("click", run);
     document.getElementById("btn-stop").addEventListener("click", stopPlayback);
+    document.getElementById("btn-save").addEventListener("click", midiExport);
     document.getElementById("temp").addEventListener("input", syncReadouts);
     document.getElementById("time-scale").addEventListener("input", syncReadouts);
 }
